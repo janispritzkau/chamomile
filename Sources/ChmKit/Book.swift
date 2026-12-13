@@ -165,6 +165,26 @@ public final class ChmBook: @unchecked Sendable {
         return prefix + local
     }
 
+    /// Reads just the title from #SYSTEM, without parsing contents or index.
+    public static func title(of url: URL) -> String? {
+        guard let archive = try? ChmArchive(url: url), let sys = try? archive.read("/#SYSTEM"), sys.count > 4 else { return nil }
+        var lcid = archive.lcid
+        var titleData: Data?
+        var p = 4
+        while p + 4 <= sys.count {
+            let code = sys.u16(p), len = sys.u16(p + 2)
+            p += 4
+            guard p + len <= sys.count else { break }
+            if code == 3 { titleData = sys.range(p, len) }
+            if code == 4, len >= 4 { let l = sys.u32(p); if l != 0 { lcid = l } }
+            p += len
+        }
+        guard var d = titleData else { return nil }
+        if let z = d.firstIndex(of: 0) { d = d[d.startIndex..<z] }
+        let s = ChmEncoding.decode(Data(d), charset: ChmEncoding.charset(forLCID: lcid)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : s
+    }
+
     static func firstLocal(_ nodes: [TocNode]) -> String? {
         for n in nodes {
             if let l = n.local { return l }

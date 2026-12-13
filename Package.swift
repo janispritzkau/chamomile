@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "ChmViewer",
+    name: "Chamomile",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "ChmViewer", targets: ["ChmViewer"]),
+        .executable(name: "Chamomile", targets: ["Chamomile"]),
         .executable(name: "ChmPreview", targets: ["ChmPreview"]),
         .executable(name: "chmtool", targets: ["chmtool"]),
     ],
@@ -15,7 +15,7 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .executableTarget(
-            name: "ChmViewer",
+            name: "Chamomile",
             dependencies: ["ChmKit"]
         ),
         .executableTarget(

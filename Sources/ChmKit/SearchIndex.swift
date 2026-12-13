@@ -16,7 +16,8 @@ public final class SearchIndex: @unchecked Sendable {
         public func withPath(_ p: String) -> Hit { Hit(path: p, title: title, snippet: snippet, rank: rank) }
     }
 
-    static let schemaVersion = 2
+    static let schemaVersion = 3
+    public static var formatVersion: Int { schemaVersion }
     private var db: OpaquePointer?
     private let lock = NSLock()
     public private(set) var isComplete = false
@@ -71,8 +72,14 @@ public final class SearchIndex: @unchecked Sendable {
             if isCancelled() { try? execUnlocked("ROLLBACK"); return }
             guard let data = try? book.archive.read(e) else { continue }
             let html = ChmEncoding.decodeHTML(data, fallback: book.charset)
-            let (t, text) = HTMLScanner.extractText(html)
+            let (t, extracted) = HTMLScanner.extractText(html)
             let title = tocTitles[e.name.lowercased()] ?? t ?? (e.name as NSString).lastPathComponent
+            // Pages usually repeat their title as a heading; keep it out of snippets.
+            var text = extracted
+            for prefix in [t, title].compactMap({ $0 }) where text.hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
             sqlite3_reset(stmt)
             sqlite3_bind_text(stmt, 1, e.name, -1, SQLITE_TRANSIENT)
             sqlite3_bind_text(stmt, 2, title, -1, SQLITE_TRANSIENT)

@@ -5,6 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static var shared: AppDelegate!
     private var welcome: WelcomeWindowController?
     private let recentMenu = NSMenu(title: "Open Recent")
+    /// Documents requested but not yet open (Finder "open" events arrive before they finish loading).
+    private var pendingOpens = 0
 
     override init() {
         super.init()
@@ -17,11 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if Snapshot.runIfRequested() { return }
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
+        if DebugScript.runIfRequested() { return }
         // Give Finder "open" events and window restoration a moment before deciding.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            if NSDocumentController.shared.documents.isEmpty { self?.showWelcome() }
+            guard let self, Preferences.showWelcomeOnLaunch, self.pendingOpens == 0,
+                  NSDocumentController.shared.documents.isEmpty else { return }
+            self.showWelcome()
         }
     }
 
@@ -52,7 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func hideWelcome() { welcome?.close() }
 
     func open(_ url: URL, topic: String? = nil) {
+        pendingOpens += 1
         NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] doc, _, error in
+            self?.pendingOpens -= 1
             if let error {
                 NSApp.presentError(error)
                 return
@@ -86,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return m
         }
 
-        let appName = "CHM Viewer"
+        let appName = "Chamomile"
         let app = submenu(appName)
         add(app, "About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
@@ -118,10 +124,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(edit, "Copy", #selector(NSText.copy(_:)), "c")
         add(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
         edit.addItem(.separator())
-        add(edit, "Find…", #selector(BookWindowController.performFindPanelAction(_:)), "f", tag: NSTextFinder.Action.showFindInterface.rawValue)
-        add(edit, "Find Next", #selector(BookWindowController.performFindPanelAction(_:)), "g", tag: NSTextFinder.Action.nextMatch.rawValue)
-        add(edit, "Find Previous", #selector(BookWindowController.performFindPanelAction(_:)), "g", [.command, .shift], tag: NSTextFinder.Action.previousMatch.rawValue)
-        add(edit, "Search Topics…", #selector(BookWindowController.searchTopics(_:)), "f", [.command, .shift])
+        let findItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
+        let find = NSMenu(title: "Find")
+        findItem.submenu = find
+        edit.addItem(findItem)
+        add(find, "Find…", #selector(BookWindowController.findAction(_:)), "f", tag: NSTextFinder.Action.showFindInterface.rawValue)
+        add(find, "Find Next", #selector(BookWindowController.findAction(_:)), "g", tag: NSTextFinder.Action.nextMatch.rawValue)
+        add(find, "Find Previous", #selector(BookWindowController.findAction(_:)), "g", [.command, .shift], tag: NSTextFinder.Action.previousMatch.rawValue)
+        add(find, "Use Selection for Find", #selector(BookWindowController.findAction(_:)), "e", tag: NSTextFinder.Action.setSearchString.rawValue)
+        find.addItem(.separator())
+        add(find, "Search Topics…", #selector(BookWindowController.searchTopics(_:)), "f", [.command, .option])
 
         let view = submenu("View")
         add(view, "Toggle Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])

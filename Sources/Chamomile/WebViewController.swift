@@ -2,12 +2,10 @@ import AppKit
 import ChmKit
 import WebKit
 
-final class WebViewController: NSViewController, WKNavigationDelegate, WKUIDelegate, NSSearchFieldDelegate {
+final class WebViewController: NSViewController, WKNavigationDelegate, WKUIDelegate {
     let book: ChmBook
     let bookID: String
     private(set) var webView: WKWebView!
-    private let findBar = NSStackView()
-    private let findField = NSSearchField()
     private var observations: [NSKeyValueObservation] = []
 
     /// Called with (archive path, page title) whenever the main frame shows a new topic.
@@ -37,67 +35,28 @@ final class WebViewController: NSViewController, WKNavigationDelegate, WKUIDeleg
         ucc.addUserScript(WKUserScript(source: WebSetup.shim, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         WebSetup.withRules { [weak ucc] rules in ucc?.add(rules) }
 
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = ChmWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.underPageBackgroundColor = .white
         webView.pageZoom = Preferences.zoom
-        webView.translatesAutoresizingMaskIntoConstraints = false
 
-        // Find bar
-        findField.placeholderString = "Find in Page"
-        findField.delegate = self
-        findField.sendsWholeSearchString = false
-        findField.target = self
-        findField.action = #selector(findNext(_:))
-        let prev = NSButton(image: NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Previous")!, target: self, action: #selector(findPrevious(_:)))
-        let next = NSButton(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Next")!, target: self, action: #selector(findNext(_:)))
-        let done = NSButton(title: "Done", target: self, action: #selector(hideFindBar(_:)))
-        for b in [prev, next] { b.bezelStyle = .accessoryBarAction; b.isBordered = true }
-        done.bezelStyle = .accessoryBarAction
-        done.controlSize = .small
-        findField.controlSize = .small
-        findBar.orientation = .horizontal
-        findBar.spacing = 6
-        findBar.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
-        findBar.addArrangedSubview(findField)
-        findBar.addArrangedSubview(prev)
-        findBar.addArrangedSubview(next)
-        findBar.addArrangedSubview(done)
-        findBar.isHidden = true
-        findBar.translatesAutoresizingMaskIntoConstraints = false
-        let line = NSBox()
-        line.boxType = .separator
-        line.translatesAutoresizingMaskIntoConstraints = false
-        let barContainer = NSStackView(views: [findBar, line])
-        barContainer.orientation = .vertical
-        barContainer.spacing = 0
-        barContainer.translatesAutoresizingMaskIntoConstraints = false
-        line.isHidden = true
-        self.findSeparator = line
-
-        let root = NSView()
-        root.addSubview(webView)
-        root.addSubview(barContainer)
-        NSLayoutConstraint.activate([
-            barContainer.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
-            barContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            barContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            findField.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
-            webView.topAnchor.constraint(equalTo: barContainer.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
-        view = root
+        let container = ContentContainerView(webView: webView)
+        textFinder.client = webView
+        textFinder.findBarContainer = container
+        textFinder.isIncrementalSearchingEnabled = true
+        textFinder.incrementalSearchingShouldDimContentView = false
+        view = container
 
         observations.append(webView.observe(\.url, options: [.new]) { [weak self] _, _ in self?.urlChanged() })
         observations.append(webView.observe(\.title, options: [.new]) { [weak self] _, _ in self?.urlChanged() })
     }
 
-    private var findSeparator: NSBox?
+    private let textFinder = NSTextFinder()
+    /// Text to select once the next page finishes loading (from a search result).
+    var pendingHighlight: String?
 
     // MARK: Loading
 
@@ -156,41 +115,22 @@ final class WebViewController: NSViewController, WKNavigationDelegate, WKUIDeleg
 
     // MARK: Find
 
-    @objc func showFindBar(_ sender: Any?) {
-        findBar.isHidden = false
-        findSeparator?.isHidden = false
-        view.window?.makeFirstResponder(findField)
+    func performFind(_ action: NSTextFinder.Action) {
+        textFinder.performAction(action)
     }
 
-    @objc func hideFindBar(_ sender: Any?) {
-        findBar.isHidden = true
-        findSeparator?.isHidden = true
-        view.window?.makeFirstResponder(webView)
+    func canPerformFind(_ action: NSTextFinder.Action) -> Bool {
+        textFinder.validateAction(action)
     }
 
-    @objc func findNext(_ sender: Any?) { find(backwards: false) }
-    @objc func findPrevious(_ sender: Any?) { find(backwards: true) }
-
-    private func find(backwards: Bool) {
-        if findBar.isHidden { showFindBar(nil) }
-        let s = findField.stringValue
-        guard !s.isEmpty else { return }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        textFinder.noteClientStringWillChange()
+        guard let term = pendingHighlight else { return }
+        pendingHighlight = nil
         let cfg = WKFindConfiguration()
-        cfg.backwards = backwards
         cfg.wraps = true
         cfg.caseSensitive = false
-        webView.find(s, configuration: cfg) { [weak self] result in
-            self?.findField.textColor = result.matchFound ? .labelColor : .systemRed
-        }
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(NSResponder.cancelOperation(_:)) { hideFindBar(nil); return true }
-        if sel == #selector(NSResponder.insertNewline(_:)) {
-            find(backwards: NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
-            return true
-        }
-        return false
+        webView.find(term, configuration: cfg) { _ in }
     }
 
     // MARK: Navigation policy
@@ -248,6 +188,11 @@ final class WebViewController: NSViewController, WKNavigationDelegate, WKUIDeleg
 }
 
 enum Preferences {
+    static var showWelcomeOnLaunch: Bool {
+        get { UserDefaults.standard.object(forKey: "showWelcomeOnLaunch") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showWelcomeOnLaunch") }
+    }
+
     static var allowScripts: Bool {
         get { UserDefaults.standard.object(forKey: "allowScripts") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "allowScripts") }
@@ -267,5 +212,85 @@ enum Preferences {
         d[url.standardizedFileURL.path] = path
         if d.count > 300 { d = Dictionary(uniqueKeysWithValues: d.suffix(200).map { ($0.key, $0.value) }) }
         UserDefaults.standard.set(d, forKey: "lastTopics")
+    }
+}
+
+/// Read-only for the find bar (hides "Replace").
+final class ChmWebView: WKWebView {
+    @objc override var isEditable: Bool { false }
+}
+
+/// Hosts the web view so it extends under the toolbar (macOS 26+), and the
+/// standard find bar provided by NSTextFinder.
+final class ContentContainerView: NSView, NSTextFinderBarContainer {
+    let webView: WKWebView
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: .zero)
+        addSubview(webView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var barConstraints: [NSLayoutConstraint] = []
+    private var hiddenObservation: NSKeyValueObservation?
+
+    var findBarView: NSView? {
+        willSet {
+            NSLayoutConstraint.deactivate(barConstraints)
+            barConstraints = []
+            findBarView?.removeFromSuperview()
+        }
+        didSet {
+            if let bar = findBarView {
+                // The bar sizes itself with Auto Layout; pin it full width just
+                // below the toolbar, like Safari's.
+                bar.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(bar, positioned: .above, relativeTo: webView)
+                barConstraints = [
+                    bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    bar.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+                ]
+                NSLayoutConstraint.activate(barConstraints)
+                // Recent NSTextFinder versions show and hide the bar view
+                // directly instead of going through isFindBarVisible.
+                hiddenObservation = bar.observe(\.isHidden) { [weak self] _, _ in self?.needsLayout = true }
+            }
+            needsLayout = true
+        }
+    }
+
+    var isFindBarVisible = false {
+        didSet {
+            findBarView?.isHidden = !isFindBarVisible
+            needsLayout = true
+        }
+    }
+
+    func findBarViewDidChangeHeight() { needsLayout = true }
+    func contentView() -> NSView? { webView }
+
+    override func layout() {
+        super.layout()
+        layoutContent()
+    }
+
+    private func layoutContent() {
+        let top = safeAreaInsets.top
+        var barHeight: CGFloat = 0
+        if let bar = findBarView, !bar.isHidden {
+            barHeight = bar.frame.height > 0 ? bar.frame.height : bar.fittingSize.height
+        }
+        if #available(macOS 26.0, *) {
+            if webView.frame != bounds { webView.frame = bounds }
+            if webView.obscuredContentInsets.top != top + barHeight {
+                webView.obscuredContentInsets = NSEdgeInsets(top: top + barHeight, left: 0, bottom: 0, right: 0)
+            }
+        } else {
+            let frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - top - barHeight))
+            if webView.frame != frame { webView.frame = frame }
+        }
     }
 }

@@ -4,15 +4,16 @@ import ChmKit
 private extension NSToolbarItem.Identifier {
     static let back = NSToolbarItem.Identifier("back")
     static let forward = NSToolbarItem.Identifier("forward")
-    static let home = NSToolbarItem.Identifier("home")
+    static let search = NSToolbarItem.Identifier("search")
 }
 
-final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate, NSToolbarItemValidation, NSMenuItemValidation {
+final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate, NSToolbarItemValidation, NSMenuItemValidation, NSSearchFieldDelegate {
     let sidebar: SidebarViewController
     let web: WebViewController
     private let split = NSSplitViewController()
     private var book: ChmBook
     private var canGoObservations: [NSKeyValueObservation] = []
+    private var searchItem: NSSearchToolbarItem?
 
     init(document: ChmDocument) {
         book = document.book
@@ -23,7 +24,8 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.minSize = NSSize(width: 640, height: 400)
-        window.tabbingMode = .preferred
+        window.tabbingMode = .automatic
+        window.tabbingIdentifier = "book"
         super.init(window: window)
 
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
@@ -48,7 +50,10 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
         window.setFrameAutosaveName("BookWindow")
         if !window.setFrameUsingName("BookWindow") { window.center() }
 
-        sidebar.onSelectPath = { [weak self] path in self?.web.load(path: path) }
+        sidebar.onSelectPath = { [weak self] path, term in
+            self?.web.pendingHighlight = term
+            self?.web.load(path: path)
+        }
         web.onNavigate = { [weak self] path, title in self?.didNavigate(path: path, title: title) }
         web.onMissingFile = { [weak self] link in self?.showMissing(link) }
         _ = web.view
@@ -60,7 +65,7 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
         let start = Preferences.lastTopic(for: book.url).flatMap { CrossLink($0) != nil || book.archive.contains(ChmBook.stripFragment($0)) ? $0 : nil }
             ?? book.defaultTopic
         if let start { web.load(path: start) }
-        if book.toc.isEmpty && book.index.isEmpty { /* sidebar still offers search */ }
+        window.initialFirstResponder = web.webView
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -87,16 +92,20 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
     @objc func goBack(_ sender: Any?) { web.webView.goBack() }
     @objc func goForward(_ sender: Any?) { web.webView.goForward() }
     @objc func goHome(_ sender: Any?) { if let d = book.defaultTopic { web.load(path: d) } }
-    @objc func performFindPanelAction(_ sender: Any?) {
-        switch (sender as? NSMenuItem)?.tag ?? 1 {
-        case NSTextFinder.Action.nextMatch.rawValue: web.findNext(nil)
-        case NSTextFinder.Action.previousMatch.rawValue: web.findPrevious(nil)
-        default: web.showFindBar(nil)
-        }
+    @objc func findAction(_ sender: Any?) {
+        let tag = (sender as? NSValidatedUserInterfaceItem)?.tag ?? NSTextFinder.Action.showFindInterface.rawValue
+        web.performFind(NSTextFinder.Action(rawValue: tag) ?? .showFindInterface)
     }
     @objc func searchTopics(_ sender: Any?) {
         if let item = split.splitViewItems.first, item.isCollapsed { item.animator().isCollapsed = false }
-        sidebar.focusSearch()
+        if let searchItem {
+            searchItem.beginSearchInteraction()
+            window?.makeFirstResponder(searchItem.searchField)
+        }
+    }
+
+    func searchFieldDidStartSearching(_ sender: NSSearchField) {
+        if let item = split.splitViewItems.first, item.isCollapsed { item.animator().isCollapsed = false }
     }
     @objc func zoomInPage(_ sender: Any?) { web.zoom(by: 1.1) }
     @objc func zoomOutPage(_ sender: Any?) { web.zoom(by: 1 / 1.1) }
@@ -121,6 +130,8 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
         case #selector(goForward(_:)): return web.webView.canGoForward
         case #selector(goHome(_:)): return book.defaultTopic != nil
         case #selector(toggleScripts(_:)): item.state = Preferences.allowScripts ? .on : .off; return true
+        case #selector(findAction(_:)):
+            return web.canPerformFind(NSTextFinder.Action(rawValue: item.tag) ?? .showFindInterface)
         default: return true
         }
     }
@@ -136,7 +147,7 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .back, .forward, .flexibleSpace, .home]
+        [.toggleSidebar, .sidebarTrackingSeparator, .back, .forward, .flexibleSpace, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -152,12 +163,20 @@ final class BookWindowController: NSWindowController, NSToolbarDelegate, NSWindo
             i.action = action
             i.isBordered = true
             i.autovalidates = true
+            i.isNavigational = true
             return i
         }
         switch id {
         case .back: return item("chevron.backward", "Back", #selector(goBack(_:)))
         case .forward: return item("chevron.forward", "Forward", #selector(goForward(_:)))
-        case .home: return item("house", "Home", #selector(goHome(_:)))
+        case .search:
+            let s = NSSearchToolbarItem(itemIdentifier: .search)
+            s.searchField.placeholderString = book.index.isEmpty ? "Search Topics" : "Search"
+            s.preferredWidthForSearchField = 240
+            s.label = "Search"
+            sidebar.searchField = s.searchField
+            searchItem = s
+            return s
         default: return nil
         }
     }
